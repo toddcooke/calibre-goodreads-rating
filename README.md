@@ -32,3 +32,7 @@ cancellable (cancelling discards that run's results).
     make smoke    # live end-to-end check against goodreads.com (needs network)
 
 Design docs: `docs/superpowers/specs/`, plan: `docs/superpowers/plans/`.
+
+## License
+
+GPL v3, like calibre itself.
