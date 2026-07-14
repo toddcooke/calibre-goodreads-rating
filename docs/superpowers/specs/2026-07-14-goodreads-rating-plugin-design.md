@@ -1,0 +1,146 @@
+# Goodreads Average Rating — Calibre Plugin Design
+
+**Date:** 2026-07-14
+**Status:** Approved
+**Target environment:** Calibre 9.8 on macOS (minimum supported: Calibre 5.35)
+
+## Goal
+
+A Calibre GUI plugin that fetches the Goodreads *community average* rating
+(e.g. 4.23) for books in the library and stores it in a numeric custom column,
+on demand via a toolbar button.
+
+## Decisions (from brainstorming)
+
+| Question | Decision |
+|---|---|
+| Which rating | Goodreads community average (public book page value) |
+| Update flow | On-demand toolbar button; no scheduling |
+| Book matching | Goodreads identifier first, ISBN fallback; otherwise skip and report |
+| Column format | Float custom column `#goodreads_rating`, displayed to 2 decimals |
+| Data source | Scrape goodreads.com book pages (the public API no longer exists) |
+
+## User experience
+
+- Toolbar button ("Goodreads Rating", star icon) with a dropdown menu:
+  - **Update selected books** — also the default action when clicking the
+    button itself. If no books are selected, show an info message and do
+    nothing.
+  - **Update all books**
+- Work runs as a background `ThreadedJob`: visible in Calibre's Jobs panel,
+  cancellable, Calibre remains usable.
+- On completion, a summary dialog reports counts: updated / skipped (no
+  Goodreads ID or ISBN) / failed, with per-book detail in the job log.
+- First run: the plugin creates the `#goodreads_rating` column via
+  `CreateNewCustomColumn` (verified present in Calibre 9.8) with
+  `datatype='float'`, heading "Goodreads Rating", display format `{:.2f}`.
+  Calibre requires a restart after column creation; the plugin informs the
+  user and does not fetch until the column exists.
+- If the column is deleted later, the plugin detects this and re-offers
+  creation.
+
+## Plugin structure
+
+Standard Calibre ZIP plugin. Source layout in the repo:
+
+```
+goodreads_rating/
+  __init__.py    # InterfaceActionBase wrapper: name, version, min calibre 5.35
+  ui.py          # InterfaceAction: toolbar/menu, column creation, job launch,
+                 # completion callback, summary dialog
+  worker.py      # Background job body: iterate books, fetch, collect results
+  parse.py       # Pure stdlib-only functions: build URLs, extract rating from
+                 # HTML, extract Goodreads ID from a redirected URL
+  images/icon.png
+```
+
+Constraint: `parse.py` must not import anything from `calibre` so its tests
+run under plain `python3`. `worker.py` takes the fetch function as an
+injectable parameter for the same reason (production passes a
+`calibre.browser()`-based fetcher; tests pass a fake).
+
+## Data flow
+
+1. **GUI thread (instant):** for the target book IDs, read
+   `(book_id, title, goodreads_id, isbn)` from `db.new_api` (identifiers
+   field). Hand the list to a `ThreadedJob`.
+2. **Worker thread, per book:**
+   - Resolve URL: `https://www.goodreads.com/book/show/<id>` if a goodreads
+     identifier exists, else `https://www.goodreads.com/book/isbn/<isbn>`,
+     else record as skipped.
+   - Fetch with Calibre's `browser()` (Mozilla user agent), 30 s timeout,
+     one retry on network error.
+   - Parse the average rating (see below). Record
+     `(book_id, rating, discovered_goodreads_id | None)` on success, else a
+     failure with reason.
+   - Sleep 1 second between requests (politeness delay).
+   - Check the job's abort flag every iteration; on abort, return partial
+     results.
+3. **GUI thread (completion callback):**
+   - Bulk-write ratings: one `db.new_api.set_field('#goodreads_rating', ...)`
+     call.
+   - For books matched via ISBN, add the discovered `goodreads:<id>`
+     identifier so future refreshes are direct lookups.
+   - Refresh the library view rows; show the summary dialog.
+   - No database writes happen on the worker thread.
+
+## Goodreads page parsing
+
+Two independent extraction strategies, tried in order:
+
+1. **JSON-LD (primary):** every Goodreads book page embeds
+   `<script type="application/ld+json">` containing a schema.org `Book` with
+   `aggregateRating.ratingValue`. Parse all ld+json blocks, take the first
+   with a plausible `ratingValue` (0 < value <= 5).
+2. **Next.js data blob (fallback):** the page's `__NEXT_DATA__` JSON contains
+   `"averageRating": <float>`; extract via targeted regex, same plausibility
+   check.
+
+ISBN lookups redirect to the canonical book page; extract the Goodreads ID
+from the final URL with regex `/book/show/(\d+)`.
+
+## Error handling
+
+- **Per-book failure** (HTTP error, 404 unknown ISBN, parse failure): report
+  the book as failed with a reason; never modify its existing column value.
+- **Rate-limit guard:** 5 consecutive fetch failures abort the run early with
+  a "Goodreads may be rate-limiting you — try again later" message. Results
+  collected before the abort are still written.
+- **Cancellation:** partial results are written; remaining books reported as
+  not attempted.
+- **Missing column at run time:** offer to create it, then stop (fetch only
+  runs when the column exists).
+
+## Testing
+
+- **Unit tests** (plain `python3 -m unittest` / pytest, no Calibre):
+  - `parse.py` against saved fixture pages: a real book page (JSON-LD path),
+    a doctored page without JSON-LD (fallback path), garbage HTML (failure
+    path), plausibility rejection (e.g. ratingValue 0 or > 5).
+  - URL building: goodreads ID present / ISBN only / neither; ID extraction
+    from redirect URLs.
+  - `worker.py` with a fake fetcher: success, per-book failure, retry,
+    consecutive-failure abort, abort-flag handling, skip accounting.
+- **Live smoke test:** a `calibre-debug -e` script fetching 2–3 real books
+  end to end (network required; run manually, not in CI).
+- **Manual GUI pass:** install with `calibre-customize -b goodreads_rating`,
+  verify button, first-run column creation + restart flow, job run, summary
+  counts, cancellation, ISBN-fallback identifier write-back.
+
+## Out of scope (deliberate)
+
+- No settings/config dialog: column lookup name (`#goodreads_rating`) and the
+  1 s delay are hardcoded.
+- No ratings-count column.
+- No title/author search fallback (avoids wrong-book matches).
+- No scheduled/automatic refresh.
+- No personal-rating (Goodreads account) support.
+
+## Risks
+
+- **Goodreads markup changes** could break parsing; mitigated by two
+  independent parsers and by keeping all parsing in one small stdlib-only
+  module.
+- **Scraping pace:** ~1 book/second means large libraries take minutes; the
+  job is background and cancellable, and this is an accepted trade-off for
+  politeness.
