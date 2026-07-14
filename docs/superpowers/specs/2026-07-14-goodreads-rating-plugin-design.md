@@ -51,8 +51,12 @@ goodreads_rating/
   worker.py      # Background job body: iterate books, fetch, collect results
   parse.py       # Pure stdlib-only functions: build URLs, extract rating from
                  # HTML, extract Goodreads ID from a redirected URL
-  images/icon.png
+  plugin-import-name-goodreads_rating.txt  # empty marker file; makes the ZIP
+                 # importable as calibre_plugins.goodreads_rating
 ```
+
+The toolbar icon is calibre's built-in `rating.png` (the star used for the
+rating column) — no bundled icon needed.
 
 Constraint: `parse.py` must not import anything from `calibre` so its tests
 run under plain `python3`. `worker.py` takes the fetch function as an
@@ -74,8 +78,8 @@ injectable parameter for the same reason (production passes a
      `(book_id, rating, discovered_goodreads_id | None)` on success, else a
      failure with reason.
    - Sleep 1 second between requests (politeness delay).
-   - Check the job's abort flag every iteration; on abort, return partial
-     results.
+   - Check the job's abort flag every iteration so a kill stops network
+     traffic promptly (see Error handling for kill semantics).
 3. **GUI thread (completion callback):**
    - Bulk-write ratings: one `db.new_api.set_field('#goodreads_rating', ...)`
      call.
@@ -106,8 +110,12 @@ from the final URL with regex `/book/show/(\d+)`.
 - **Rate-limit guard:** 5 consecutive fetch failures abort the run early with
   a "Goodreads may be rate-limiting you — try again later" message. Results
   collected before the abort are still written.
-- **Cancellation:** partial results are written; remaining books reported as
-  not attempted.
+- **Cancellation:** killing the job from calibre's Jobs panel discards that
+  run's results — calibre never invokes the completion callback for killed
+  jobs (verified against calibre source; this is standard behavior for all
+  calibre jobs). The worker polls the abort flag so a kill stops network
+  traffic promptly. The internal rate-limit stop is a normal completion:
+  everything collected before it is written.
 - **Missing column at run time:** offer to create it, then stop (fetch only
   runs when the column exists).
 
