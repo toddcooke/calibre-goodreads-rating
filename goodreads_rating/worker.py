@@ -98,3 +98,22 @@ def _fetch_with_retry(fetch, url, sleep, delay):
             return final_url, html, None
         except Exception as e2:
             return None, None, 'fetch failed: %s' % e2
+
+
+def default_fetcher():
+    """fetch(url) -> (final_url, html) using calibre's mechanize browser. Lazy calibre import."""
+    from calibre import browser
+    br = browser()
+
+    def fetch(url):
+        res = br.open_novisit(url, timeout=30)
+        raw = res.read()
+        return res.geturl(), raw.decode('utf-8', 'replace')
+
+    return fetch
+
+
+def fetch_ratings_job(books, abort=None, log=None, notifications=None):
+    """Entry point run by calibre's ThreadedJob (abort/log/notifications injected)."""
+    return fetch_ratings(books, default_fetcher(), abort=abort, log=log,
+                         notifications=notifications)

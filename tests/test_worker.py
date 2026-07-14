@@ -100,5 +100,82 @@ class TestFetchRatingsCore(WorkerTestBase):
         self.assertEqual(notifications.get_nowait(), (0.5, 'Fetching 2 of 2: B'))
 
 
+class TestFetchRatingsFailures(WorkerTestBase):
+
+    def test_network_error_retries_once_then_succeeds(self):
+        books = [book(1, 'A', goodreads_id='1')]
+        result, fetch, sleeps = self.run_fetch(
+            books, {SHOW + '1': [OSError('boom'), (SHOW + '1', LDJSON_PAGE % '4.0')]})
+        self.assertEqual(result['ratings'], {1: 4.0})
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(len(fetch.calls), 2)
+        self.assertEqual(sleeps, [worker.REQUEST_DELAY])  # the retry backoff
+
+    def test_persistent_network_error_fails_book(self):
+        books = [book(1, 'A', goodreads_id='1')]
+        result, fetch, sleeps = self.run_fetch(
+            books, {SHOW + '1': [OSError('boom'), OSError('boom again')]})
+        self.assertEqual(result['ratings'], {})
+        self.assertEqual(len(result['failed']), 1)
+        _, _, reason = result['failed'][0]
+        self.assertIn('boom again', reason)
+        self.assertEqual(len(fetch.calls), 2)
+
+    def test_http_404_does_not_retry(self):
+        books = [book(1, 'A', isbn='0000000000')]
+        result, fetch, sleeps = self.run_fetch(books, {ISBN + '0000000000': FakeHTTP404()})
+        self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
+        self.assertEqual(len(fetch.calls), 1)
+
+    def test_unparseable_page_fails_book(self):
+        books = [book(1, 'A', goodreads_id='1')]
+        result, fetch, sleeps = self.run_fetch(
+            books, {SHOW + '1': (SHOW + '1', '<html>no rating here</html>')})
+        self.assertEqual(result['failed'],
+                         [(1, 'A', 'could not find a rating on the page')])
+
+    def test_stops_after_consecutive_failures(self):
+        books = [book(i, 'B%d' % i, goodreads_id=str(i)) for i in range(1, 8)]
+        responses = {SHOW + str(i): [OSError('x'), OSError('x')] for i in range(1, 8)}
+        result, fetch, sleeps = self.run_fetch(books, responses)
+        self.assertEqual(len(result['failed']), worker.MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(result['stopped_reason'], 'rate_limited')
+        self.assertEqual(result['not_attempted'], [(6, 'B6'), (7, 'B7')])
+
+    def test_success_resets_failure_counter(self):
+        books = ([book(i, 'F%d' % i, goodreads_id=str(i)) for i in range(1, 5)] +
+                 [book(5, 'OK', goodreads_id='5')] +
+                 [book(i, 'G%d' % i, goodreads_id=str(i)) for i in range(6, 10)])
+        responses = {SHOW + str(i): [OSError('x'), OSError('x')] for i in range(1, 5)}
+        responses[SHOW + '5'] = (SHOW + '5', LDJSON_PAGE % '4.0')
+        responses.update({SHOW + str(i): [OSError('x'), OSError('x')] for i in range(6, 10)})
+        result, fetch, sleeps = self.run_fetch(books, responses)
+        self.assertIsNone(result['stopped_reason'])  # 4 fails, success, 4 fails: never 5 in a row
+        self.assertEqual(result['ratings'], {5: 4.0})
+        self.assertEqual(len(result['failed']), 8)
+
+    def test_abort_stops_promptly(self):
+        abort = threading.Event()
+        books = [book(1, 'A', goodreads_id='1'), book(2, 'B', goodreads_id='2')]
+
+        def fetch(url):
+            abort.set()  # simulate the user killing the job mid-run
+            return SHOW + '1', LDJSON_PAGE % '4.0'
+
+        result = worker.fetch_ratings(books, fetch, sleep=lambda s: None, abort=abort)
+        self.assertEqual(result['ratings'], {1: 4.0})
+        self.assertEqual(result['stopped_reason'], 'aborted')
+        self.assertEqual(result['not_attempted'], [(2, 'B')])
+
+
+class TestJobGlue(unittest.TestCase):
+
+    def test_module_imports_without_calibre(self):
+        # worker was imported at module load without calibre on the path;
+        # the calibre-facing helpers must exist and stay lazy.
+        self.assertTrue(callable(worker.fetch_ratings_job))
+        self.assertTrue(callable(worker.default_fetcher))
+
+
 if __name__ == '__main__':
     unittest.main()
