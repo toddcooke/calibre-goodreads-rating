@@ -97,6 +97,8 @@ def _fetch_with_retry(fetch, url, sleep, delay):
             final_url, html = fetch(url)
             return final_url, html, None
         except Exception as e2:
+            if getattr(e2, 'code', None) == 404:
+                return None, None, 'not found on Goodreads (HTTP 404)'
             return None, None, 'fetch failed: %s' % e2
 
 

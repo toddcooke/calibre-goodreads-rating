@@ -66,6 +66,18 @@ class TestExtractRating(unittest.TestCase):
     def test_real_full_page(self):
         self.assertEqual(parse.extract_rating(fixture('real_book_page.html')), 3.8)
 
+    def test_list_wrapped_jsonld(self):
+        html = ('<html><script type="application/ld+json">'
+                '[{"@type":"BreadcrumbList"},{"@type":"Book","aggregateRating":{"ratingValue":4.1}}]'
+                '</script></html>')
+        self.assertEqual(parse.extract_rating(html), 4.1)
+
+    def test_implausible_jsonld_falls_back_to_regex(self):
+        html = ('<html><script type="application/ld+json">'
+                '{"@type":"Book","aggregateRating":{"ratingValue":0}}'
+                '</script><script>{"averageRating":4.4}</script></html>')
+        self.assertEqual(parse.extract_rating(html), 4.4)
+
 
 class TestExtractBookId(unittest.TestCase):
 

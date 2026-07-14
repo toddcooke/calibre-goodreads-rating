@@ -127,6 +127,13 @@ class TestFetchRatingsFailures(WorkerTestBase):
         self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
         self.assertEqual(len(fetch.calls), 1)
 
+    def test_http_404_on_retry_keeps_friendly_reason(self):
+        books = [book(1, 'A', goodreads_id='1')]
+        result, fetch, sleeps = self.run_fetch(
+            books, {SHOW + '1': [OSError('boom'), FakeHTTP404()]})
+        self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
+        self.assertEqual(len(fetch.calls), 2)
+
     def test_unparseable_page_fails_book(self):
         books = [book(1, 'A', goodreads_id='1')]
         result, fetch, sleeps = self.run_fetch(
