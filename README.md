@@ -21,7 +21,7 @@ Then restart calibre. A "Goodreads Rating" star button appears in the toolbar
 Books are matched by their `goodreads` identifier, falling back to ISBN,
 falling back to a Goodreads title/author search (a match is accepted only
 when the title and an author surname line up — otherwise the book is
-reported as "no confident match", never guessed). Successful ISBN and
+reported as "no confident match", never guessed). An ISBN that Goodreads doesn't know (HTTP 404) falls through to the same search. Successful ISBN and
 search matches save the goodreads id back to the book. Requests are
 throttled to ~1/second, so large selections take a while; the job is
 cancellable (cancelling discards that run's results).

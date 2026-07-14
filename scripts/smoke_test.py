@@ -15,6 +15,7 @@ books = [
     {'book_id': 2, 'title': 'The Catcher in the Rye (by ISBN)', 'goodreads_id': None, 'isbn': '9780316769488'},
     {'book_id': 3, 'title': 'Across the Sand', 'goodreads_id': None, 'isbn': None, 'authors': ['Hugh Howey']},
     {'book_id': 4, 'title': 'zqxjv qqq nonexistent xyzzy', 'goodreads_id': None, 'isbn': None, 'authors': ['Nobody Realperson']},
+    {'book_id': 5, 'title': 'Burn', 'goodreads_id': None, 'isbn': '9780000000999', 'authors': ['James Patrick Kelly']},
 ]
 
 result = fetch_ratings(books, default_fetcher())
@@ -26,5 +27,7 @@ assert result['new_identifiers'].get(2), 'book 2: expected a discovered goodread
 assert 3 in result['ratings'] and 0 < result['ratings'][3] <= 5, 'book 3: search fallback found no rating'
 assert result['new_identifiers'].get(3) == '60012508', 'book 3: expected searched goodreads id 60012508'
 assert result['unmatched'] == [(4, 'zqxjv qqq nonexistent xyzzy')], 'book 4: expected unmatched'
+assert 5 in result['ratings'] and 0 < result['ratings'][5] <= 5, 'book 5: ISBN-404 fall-through found no rating'
+assert result['new_identifiers'].get(5) == '1193883', 'book 5: expected searched goodreads id 1193883'
 assert result['failed'] == [], 'expected no failures'
 print('SMOKE TEST PASSED')

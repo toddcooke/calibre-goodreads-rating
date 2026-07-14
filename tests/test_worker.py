@@ -122,16 +122,16 @@ class TestFetchRatingsFailures(WorkerTestBase):
         self.assertIn('boom again', reason)
         self.assertEqual(len(fetch.calls), 2)
 
-    def test_http_404_does_not_retry(self):
-        books = [book(1, 'A', isbn='0000000000')]
-        result, fetch, sleeps = self.run_fetch(books, {ISBN + '0000000000': FakeHTTP404()})
+    def test_http_404_on_goodreads_id_fails_without_search(self):
+        books = [book(1, 'A', goodreads_id='9')]
+        result, fetch, sleeps = self.run_fetch(books, {SHOW + '9': FakeHTTP404()})
         self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
-        self.assertEqual(len(fetch.calls), 1)
+        self.assertEqual(fetch.calls, [SHOW + '9'])  # no retry, no search
 
     def test_http_404_on_retry_keeps_friendly_reason(self):
-        books = [book(1, 'A', goodreads_id='1')]
+        books = [book(1, 'A', goodreads_id='9')]
         result, fetch, sleeps = self.run_fetch(
-            books, {SHOW + '1': [OSError('boom'), FakeHTTP404()]})
+            books, {SHOW + '9': [OSError('boom'), FakeHTTP404()]})
         self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
         self.assertEqual(len(fetch.calls), 2)
 
@@ -250,6 +250,48 @@ class TestSearchFallback(WorkerTestBase):
         self.assertEqual(len(result['failed']), 8)
         self.assertEqual(result['unmatched'], [(5, 'Book 5')])
         self.assertEqual(result['not_attempted'], [])
+
+
+class TestIsbn404FallThrough(WorkerTestBase):
+
+    SEARCH_HIT = ('[{"bookId":"1193883","bookTitleBare":"Burn",'
+                  '"author":{"name":"James Patrick Kelly"}}]')
+
+    def test_isbn_404_falls_through_to_search(self):
+        books = [book(1, 'Burn', isbn='9780000000999', authors=['James Patrick Kelly'])]
+        s_url = SEARCH + 'Burn+James+Patrick+Kelly'
+        result, fetch, sleeps = self.run_fetch(books, {
+            ISBN + '9780000000999': FakeHTTP404(),
+            s_url: (s_url, self.SEARCH_HIT),
+            SHOW + '1193883': (SHOW + '1193883', LDJSON_PAGE % '3.95'),
+        })
+        self.assertEqual(result['ratings'], {1: 3.95})
+        self.assertEqual(result['new_identifiers'], {1: '1193883'})
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(result['unmatched'], [])
+        self.assertEqual(fetch.calls, [ISBN + '9780000000999', s_url, SHOW + '1193883'])
+        self.assertEqual(sleeps, [worker.REQUEST_DELAY, worker.REQUEST_DELAY])
+
+    def test_isbn_404_then_search_unmatched(self):
+        books = [book(1, 'Burn', isbn='9780000000999', authors=['James Patrick Kelly'])]
+        s_url = SEARCH + 'Burn+James+Patrick+Kelly'
+        result, fetch, sleeps = self.run_fetch(books, {
+            ISBN + '9780000000999': FakeHTTP404(),
+            s_url: (s_url, '[]'),
+        })
+        self.assertEqual(result['unmatched'], [(1, 'Burn')])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(result['ratings'], {})
+
+    def test_isbn_404_then_search_request_failure(self):
+        books = [book(1, 'Burn', isbn='9780000000999', authors=['James Patrick Kelly'])]
+        s_url = SEARCH + 'Burn+James+Patrick+Kelly'
+        result, fetch, sleeps = self.run_fetch(books, {
+            ISBN + '9780000000999': FakeHTTP404(),
+            s_url: [OSError('down'), OSError('still down')],
+        })
+        self.assertEqual(len(result['failed']), 1)
+        self.assertTrue(result['failed'][0][2].startswith('search: '))
 
 
 class TestJobGlue(unittest.TestCase):
