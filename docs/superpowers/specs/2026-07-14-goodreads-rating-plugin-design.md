@@ -118,8 +118,11 @@ Goodreads' own search endpoint (verified live 2026-07-14):
     (calibre `Wool (Wool Trilogy Series)` matches hit `Wool`; `Burn` does
     NOT match `Burning`), and
   - when the calibre book has authors, at least one author's surname token
-    appears in the hit's author name. (Books with no authors match on
-    title alone.)
+    appears in the hit's author name. Surname = last token of the pre-comma
+    segment for "Last, First"-stored authors ("Le Guin, Ursula K." →
+    "guin"), else the last name token. (Books with no authors match on
+    title alone.) Diacritics are not folded: "José"/"Jose" is a miss — the
+    safe direction (unmatched), accepted.
   Only the first 5 hits are considered; `bookId` must be numeric.
 - A confident match is treated exactly like a goodreads identifier: the book
   page is fetched for the rating (one extra request, politeness delay
@@ -128,8 +131,9 @@ Goodreads' own search endpoint (verified live 2026-07-14):
 - No confident match → the book is reported in a new **unmatched** bucket
   ("no confident Goodreads match") — never a silent wrong guess. Unmatched
   is a data condition, not a failure: it does not count toward the
-  rate-limit guard. A failed search *request* counts like any other fetch
-  failure.
+  rate-limit guard, and a search request that Goodreads answers resets the
+  consecutive-failure counter (the server is demonstrably responsive). A
+  failed search *request* counts like any other fetch failure.
 
 ## Error handling
 
