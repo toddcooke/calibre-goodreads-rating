@@ -31,5 +31,61 @@ class TestBuildUrl(unittest.TestCase):
         self.assertIsNone(parse.build_url('', ''))
 
 
+LDJSON_TEMPLATE = ('<html><script type="application/ld+json">'
+                   '{"@type":"Book","aggregateRating":{"@type":"AggregateRating","ratingValue":%s}}'
+                   '</script></html>')
+
+
+class TestExtractRating(unittest.TestCase):
+
+    def test_jsonld_page(self):
+        self.assertEqual(parse.extract_rating(fixture('book_page.html')), 3.8)
+
+    def test_fallback_next_data(self):
+        self.assertEqual(parse.extract_rating(fixture('book_page_no_ldjson.html')), 3.8)
+
+    def test_garbage_returns_none(self):
+        self.assertIsNone(parse.extract_rating(fixture('garbage.html')))
+
+    def test_zero_rating_rejected(self):
+        self.assertIsNone(parse.extract_rating(LDJSON_TEMPLATE % '0'))
+
+    def test_rating_above_five_rejected(self):
+        self.assertIsNone(parse.extract_rating(LDJSON_TEMPLATE % '9.9'))
+
+    def test_string_rating_value_accepted(self):
+        self.assertEqual(parse.extract_rating(LDJSON_TEMPLATE % '"4.1"'), 4.1)
+
+    def test_malformed_jsonld_falls_back(self):
+        html = ('<html><script type="application/ld+json">{not json'
+                '</script><script>{"averageRating":4.4}</script></html>')
+        self.assertEqual(parse.extract_rating(html), 4.4)
+
+    @unittest.skipUnless(os.path.exists(os.path.join(FIXTURES, 'real_book_page.html')),
+                         'real page fixture not present')
+    def test_real_full_page(self):
+        self.assertEqual(parse.extract_rating(fixture('real_book_page.html')), 3.8)
+
+
+class TestExtractBookId(unittest.TestCase):
+
+    def test_dot_slug(self):
+        self.assertEqual(parse.extract_book_id(
+            'https://www.goodreads.com/book/show/7178.The_Catcher_in_the_Rye'), '7178')
+
+    def test_hyphen_slug(self):
+        self.assertEqual(parse.extract_book_id(
+            'https://www.goodreads.com/book/show/17830588-the-mortal-religion'), '17830588')
+
+    def test_bare_id(self):
+        self.assertEqual(parse.extract_book_id('https://www.goodreads.com/book/show/5107'), '5107')
+
+    def test_non_book_url(self):
+        self.assertIsNone(parse.extract_book_id('https://www.goodreads.com/book/isbn/12345'))
+
+    def test_none_url(self):
+        self.assertIsNone(parse.extract_book_id(None))
+
+
 if __name__ == '__main__':
     unittest.main()
