@@ -493,3 +493,259 @@ grep -i -B2 -A8 "traceback" "$LOG" || echo "NO TRACEBACKS - plugin loaded cleanl
 git add goodreads_rating/ui.py goodreads_rating/__init__.py README.md scripts/smoke_test.py
 git commit -m "feat: v1.1.0 - surface search fallback in UI, docs, smoke test"
 ```
+
+---
+
+### Task D (v1.2.0): ISBN-404 falls through to search
+
+**Files:**
+- Modify: `goodreads_rating/worker.py`
+- Modify: `tests/test_worker.py`
+- Modify: `goodreads_rating/__init__.py`
+- Modify: `README.md`
+- Modify: `scripts/smoke_test.py`
+
+**Interfaces:**
+- Consumes: `parse.build_search_url`, `parse.pick_search_match` (unchanged; parse.py is NOT touched in this task).
+- Produces: same `fetch_ratings` signature and result-dict keys; new behavior: ISBN-404 → search fall-through; counter resets only on unmatched/success (per final-review recommendation). Version becomes (1, 2, 0).
+- IMPORTANT environment constraint: calibre IS RUNNING during this task. Do NOT run `make install`, do NOT launch calibre, do NOT run any `calibre-customize`/`calibre-debug -g` command. Verification = unit suite + `make smoke` only (`calibre-debug -e` is safe alongside a running instance; parse.py is unchanged so the installed 1.1.0 zip satisfies worker's `calibre_plugins` import).
+
+- [ ] **Step 1: Update the two 404 tests in `TestFetchRatingsFailures`** (`tests/test_worker.py`) — ISBN books now fall through to search, so these two must pin the *goodreads-id* 404 behavior instead. REPLACE `test_http_404_does_not_retry` and `test_http_404_on_retry_keeps_friendly_reason` with:
+
+```python
+    def test_http_404_on_goodreads_id_fails_without_search(self):
+        books = [book(1, 'A', goodreads_id='9')]
+        result, fetch, sleeps = self.run_fetch(books, {SHOW + '9': FakeHTTP404()})
+        self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
+        self.assertEqual(fetch.calls, [SHOW + '9'])  # no retry, no search
+
+    def test_http_404_on_retry_keeps_friendly_reason(self):
+        books = [book(1, 'A', goodreads_id='9')]
+        result, fetch, sleeps = self.run_fetch(
+            books, {SHOW + '9': [OSError('boom'), FakeHTTP404()]})
+        self.assertEqual(result['failed'], [(1, 'A', 'not found on Goodreads (HTTP 404)')])
+        self.assertEqual(len(fetch.calls), 2)
+```
+
+- [ ] **Step 2: Add the new test class** at the end of `tests/test_worker.py`:
+
+```python
+class TestIsbn404FallThrough(WorkerTestBase):
+
+    SEARCH_HIT = ('[{"bookId":"1193883","bookTitleBare":"Burn",'
+                  '"author":{"name":"James Patrick Kelly"}}]')
+
+    def test_isbn_404_falls_through_to_search(self):
+        books = [book(1, 'Burn', isbn='9780000000999', authors=['James Patrick Kelly'])]
+        s_url = SEARCH + 'Burn+James+Patrick+Kelly'
+        result, fetch, sleeps = self.run_fetch(books, {
+            ISBN + '9780000000999': FakeHTTP404(),
+            s_url: (s_url, self.SEARCH_HIT),
+            SHOW + '1193883': (SHOW + '1193883', LDJSON_PAGE % '3.95'),
+        })
+        self.assertEqual(result['ratings'], {1: 3.95})
+        self.assertEqual(result['new_identifiers'], {1: '1193883'})
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(result['unmatched'], [])
+        self.assertEqual(fetch.calls, [ISBN + '9780000000999', s_url, SHOW + '1193883'])
+        self.assertEqual(sleeps, [worker.REQUEST_DELAY, worker.REQUEST_DELAY])
+
+    def test_isbn_404_then_search_unmatched(self):
+        books = [book(1, 'Burn', isbn='9780000000999', authors=['James Patrick Kelly'])]
+        s_url = SEARCH + 'Burn+James+Patrick+Kelly'
+        result, fetch, sleeps = self.run_fetch(books, {
+            ISBN + '9780000000999': FakeHTTP404(),
+            s_url: (s_url, '[]'),
+        })
+        self.assertEqual(result['unmatched'], [(1, 'Burn')])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(result['ratings'], {})
+
+    def test_isbn_404_then_search_request_failure(self):
+        books = [book(1, 'Burn', isbn='9780000000999', authors=['James Patrick Kelly'])]
+        s_url = SEARCH + 'Burn+James+Patrick+Kelly'
+        result, fetch, sleeps = self.run_fetch(books, {
+            ISBN + '9780000000999': FakeHTTP404(),
+            s_url: [OSError('down'), OSError('still down')],
+        })
+        self.assertEqual(len(result['failed']), 1)
+        self.assertTrue(result['failed'][0][2].startswith('search: '))
+```
+
+- [ ] **Step 3: Run tests — the three new ones and the two replaced ones FAIL against current code** (ISBN 404 currently records a plain failure; goodreads-id variants pass already — if the goodreads-id ones fail, stop and reassess).
+
+- [ ] **Step 4: Refactor `goodreads_rating/worker.py`.** Add a `NOT_FOUND` constant, use it in `_fetch_with_retry` (both 404 branches), extract per-book processing. REPLACE `fetch_ratings` and `_fetch_with_retry` entirely with:
+
+```python
+NOT_FOUND = 'not found on Goodreads (HTTP 404)'
+
+
+def _resolve_by_search(fetch, sleep, delay, title, authors):
+    """Search Goodreads for a book by title/authors.
+
+    Returns (goodreads_id, None, False) on a confident match,
+            (None, reason, False) when the search request failed,
+            (None, None, True) when nothing matched confidently."""
+    s_url = build_search_url(title, authors)
+    _final, s_json, s_err = _fetch_with_retry(fetch, s_url, sleep, delay)
+    if s_err is not None:
+        return None, 'search: %s' % s_err, False
+    matched = pick_search_match(s_json, title, authors)
+    if matched is None:
+        return None, None, True
+    return matched, None, False
+
+
+def _process_book(b, fetch, sleep, delay):
+    """Resolve and fetch one book's rating.
+
+    Returns ('rated', rating, discovered_id_or_None), ('failed', reason),
+    or ('unmatched',)."""
+    title = b['title']
+    authors = b.get('authors') or []
+    url = build_url(b.get('goodreads_id'), b.get('isbn'))
+    searched_id = None
+
+    if url is None:
+        searched_id, err, unmatched = _resolve_by_search(fetch, sleep, delay, title, authors)
+        if err is not None:
+            return ('failed', err)
+        if unmatched:
+            return ('unmatched',)
+        sleep(delay)
+        url = build_url(searched_id, None)
+
+    final_url, html, error = _fetch_with_retry(fetch, url, sleep, delay)
+
+    if (error == NOT_FOUND and searched_id is None
+            and not b.get('goodreads_id') and title):
+        # the stored ISBN is unknown to Goodreads: fall through to search
+        sleep(delay)
+        searched_id, err, unmatched = _resolve_by_search(fetch, sleep, delay, title, authors)
+        if err is not None:
+            return ('failed', err)
+        if unmatched:
+            return ('unmatched',)
+        sleep(delay)
+        url = build_url(searched_id, None)
+        final_url, html, error = _fetch_with_retry(fetch, url, sleep, delay)
+
+    if error is not None:
+        return ('failed', error)
+    rating = extract_rating(html)
+    if rating is None:
+        return ('failed', 'could not find a rating on the page')
+    discovered = None
+    if not b.get('goodreads_id'):
+        discovered = searched_id or extract_book_id(final_url)
+    return ('rated', rating, discovered)
+
+
+def fetch_ratings(books, fetch, delay=REQUEST_DELAY, sleep=time.sleep,
+                  abort=None, log=None, notifications=None):
+    """Fetch Goodreads average ratings for a list of book dicts.
+
+    books: [{'book_id': int, 'title': str, 'goodreads_id': str|None,
+             'isbn': str|None, 'authors': [str, ...]}]  (authors optional)
+    fetch: callable(url) -> (final_url, html); raises on network/HTTP errors.
+    """
+    result = {
+        'ratings': {},
+        'new_identifiers': {},
+        'skipped': [],
+        'unmatched': [],
+        'failed': [],
+        'not_attempted': [],
+        'stopped_reason': None,
+    }
+    consecutive_failures = 0
+    total = len(books)
+
+    for i, b in enumerate(books):
+        if abort is not None and abort.is_set():
+            result['stopped_reason'] = 'aborted'
+            result['not_attempted'].extend((x['book_id'], x['title']) for x in books[i:])
+            return result
+        if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            result['stopped_reason'] = 'rate_limited'
+            result['not_attempted'].extend((x['book_id'], x['title']) for x in books[i:])
+            return result
+
+        book_id, title = b['book_id'], b['title']
+
+        if build_url(b.get('goodreads_id'), b.get('isbn')) is None and not title:
+            result['skipped'].append((book_id, title))
+            continue
+
+        if notifications is not None:
+            notifications.put((i / total, 'Fetching %d of %d: %s' % (i + 1, total, title)))
+
+        outcome = _process_book(b, fetch, sleep, delay)
+        if outcome[0] == 'failed':
+            consecutive_failures += 1
+            result['failed'].append((book_id, title, outcome[1]))
+            if log is not None:
+                log.error('%s: %s' % (title, outcome[1]))
+        elif outcome[0] == 'unmatched':
+            consecutive_failures = 0
+            result['unmatched'].append((book_id, title))
+            if log is not None:
+                log.info('%s: no confident Goodreads match' % title)
+        else:
+            consecutive_failures = 0
+            result['ratings'][book_id] = outcome[1]
+            if outcome[2]:
+                result['new_identifiers'][book_id] = outcome[2]
+            if log is not None:
+                log.info('%s: %.2f' % (title, outcome[1]))
+
+        if i + 1 < total:
+            sleep(delay)
+
+    return result
+
+
+def _fetch_with_retry(fetch, url, sleep, delay):
+    """(final_url, html, None) on success, (None, None, reason) on failure.
+
+    One retry on any error except HTTP 404 (deterministic: the book is not there).
+    """
+    try:
+        final_url, html = fetch(url)
+        return final_url, html, None
+    except Exception as e:
+        if getattr(e, 'code', None) == 404:
+            return None, None, NOT_FOUND
+        sleep(delay)
+        try:
+            final_url, html = fetch(url)
+            return final_url, html, None
+        except Exception as e2:
+            if getattr(e2, 'code', None) == 404:
+                return None, None, NOT_FOUND
+            return None, None, 'fetch failed: %s' % e2
+```
+
+(`default_fetcher`, `fetch_ratings_job`, imports, and constants other than the new `NOT_FOUND` are unchanged. Note the deliberate semantics shift, per the final review: the counter now resets only on `unmatched` and `rated` outcomes — a search that answers but whose page fetch fails nets +1, so a search-answers/pages-fail pattern trips the rate-limit guard.)
+
+- [ ] **Step 5: Run the suite**
+
+Run: `python3 -m unittest discover -s tests -v`
+Expected: `OK`, 56 tests (53 + 3 new; 2 modified in place).
+
+- [ ] **Step 6: Version + docs + smoke.**
+  - `goodreads_rating/__init__.py`: `version = (1, 2, 0)`.
+  - `README.md`: in the matching paragraph, after "...never guessed).", insert the sentence: `An ISBN that Goodreads doesn't know (HTTP 404) falls through to the same search.`
+  - `scripts/smoke_test.py`: add a 5th book to the list: `{'book_id': 5, 'title': 'Burn', 'goodreads_id': None, 'isbn': '9780000000999', 'authors': ['James Patrick Kelly']},` and two assertions before the final `failed` assert: `assert 5 in result['ratings'] and 0 < result['ratings'][5] <= 5, 'book 5: ISBN-404 fall-through found no rating'` and `assert result['new_identifiers'].get(5) == '1193883', 'book 5: expected searched goodreads id 1193883'`.
+
+- [ ] **Step 7: Verify live** (NO calibre install/launch — calibre is running):
+
+Run: `make smoke`
+Expected: `SMOKE TEST PASSED` (now ~8 live requests).
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add goodreads_rating/worker.py goodreads_rating/__init__.py tests/test_worker.py README.md scripts/smoke_test.py
+git commit -m "feat: v1.2.0 - ISBN-404 falls through to title/author search"
+```

@@ -128,12 +128,20 @@ Goodreads' own search endpoint (verified live 2026-07-14):
   page is fetched for the rating (one extra request, politeness delay
   between search and page fetch) and the discovered ID is written back to
   the book's identifiers.
+- **ISBN-404 fall-through (v1.2):** when an ISBN lookup returns a definitive
+  HTTP 404 (the ISBN is unknown to Goodreads) and the book has a title, the
+  plugin falls through to the same title/author search instead of failing.
+  A 404 on a stored *goodreads identifier* does NOT fall through — a stale
+  explicit ID is surfaced as a failure for the user to see.
 - No confident match → the book is reported in a new **unmatched** bucket
   ("no confident Goodreads match") — never a silent wrong guess. Unmatched
   is a data condition, not a failure: it does not count toward the
-  rate-limit guard, and a search request that Goodreads answers resets the
-  consecutive-failure counter (the server is demonstrably responsive). A
-  failed search *request* counts like any other fetch failure.
+  rate-limit guard, and (v1.2) it resets the consecutive-failure counter —
+  the server demonstrably answered. Page-fetch failures after a successful
+  search still count toward the guard, so a search-answers-but-pages-fail
+  pattern trips it. A failed search *request* counts like any other fetch
+  failure. An ISBN-404 that falls through to search is not itself counted;
+  the outcome of the search path is what counts.
 
 ## Error handling
 
