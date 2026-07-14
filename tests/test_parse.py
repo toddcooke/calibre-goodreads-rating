@@ -159,6 +159,22 @@ class TestPickSearchMatch(unittest.TestCase):
         self.assertIsNone(
             parse.pick_search_match(self.hit(book_id='abc'), 'Wool', ['Hugh Howey']))
 
+    def test_comma_reversed_author_matches(self):
+        self.assertEqual(
+            parse.pick_search_match(self.hit(author='Ursula K. Le Guin'),
+                                    'Wool', ['Le Guin, Ursula K.']),
+            '123')
+
+    def test_comma_reversed_initial_is_not_corroboration(self):
+        self.assertIsNone(
+            parse.pick_search_match(self.hit(author='Philip K. Dick'),
+                                    'Wool', ['Le Guin, Ursula K.']))
+
+    def test_comma_reversed_given_name_is_not_corroboration(self):
+        self.assertIsNone(
+            parse.pick_search_match(self.hit(author='Stephen Fry'),
+                                    'Wool', ['King, Stephen']))
+
 
 if __name__ == '__main__':
     unittest.main()

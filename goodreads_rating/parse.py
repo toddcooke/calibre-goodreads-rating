@@ -81,6 +81,13 @@ def _tokens(s):
     return re.sub(r'[^\w]+', ' ', s.casefold()).split()
 
 
+def _surname(author):
+    """Surname token of an author string; handles 'Last, First' storage."""
+    head = author.split(',')[0] if ',' in author else author
+    tokens = _tokens(head)
+    return tokens[-1] if tokens else None
+
+
 def pick_search_match(json_text, title, authors):
     """Goodreads book id from an auto_complete response, or None.
 
@@ -97,7 +104,7 @@ def pick_search_match(json_text, title, authors):
     want = _tokens(title)
     if not want:
         return None
-    surnames = [_tokens(a)[-1] for a in authors if _tokens(a)]
+    surnames = [s for s in (_surname(a) for a in authors) if s]
     for hit in hits[:5]:
         if not isinstance(hit, dict):
             continue
