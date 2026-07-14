@@ -175,6 +175,9 @@ class TestJobGlue(unittest.TestCase):
         # the calibre-facing helpers must exist and stay lazy.
         self.assertTrue(callable(worker.fetch_ratings_job))
         self.assertTrue(callable(worker.default_fetcher))
+        # laziness verified directly: merely importing worker must not have
+        # pulled calibre into the process
+        self.assertNotIn('calibre', sys.modules)
 
 
 if __name__ == '__main__':
