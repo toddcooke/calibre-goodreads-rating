@@ -1,3 +1,5 @@
+from functools import partial
+
 from qt.core import QMenu
 
 from calibre.gui2 import Dispatcher, error_dialog, info_dialog, question_dialog
@@ -92,17 +94,22 @@ class GoodreadsRatingAction(InterfaceAction):
             'goodreads_rating',
             'Fetching Goodreads ratings for %d book(s)' % len(books),
             fetch_ratings_job, (books,), {},
-            Dispatcher(self.job_done))
+            Dispatcher(partial(self.job_done, db)))
         self.gui.job_manager.run_threaded_job(job)
         self.gui.status_bar.show_message(
             'Fetching Goodreads ratings for %d book(s)' % len(books), 3000)
 
-    def job_done(self, job):
+    def job_done(self, db, job):
         if job.failed:
             self.gui.job_exception(job, dialog_title='Failed to fetch Goodreads ratings')
             return
+        if self.gui.current_db.new_api is not db:
+            info_dialog(self.gui, 'Library changed',
+                        'The calibre library changed while Goodreads ratings were '
+                        'being fetched. The results were discarded - run the '
+                        'update again in the right library.', show=True)
+            return
         result = job.result
-        db = self.gui.current_db.new_api
 
         changed = set()
         if result['ratings']:
