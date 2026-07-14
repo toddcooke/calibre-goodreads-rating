@@ -89,6 +89,7 @@ class GoodreadsRatingAction(InterfaceAction):
                 'title': db.field_for('title', book_id) or 'Unknown',
                 'goodreads_id': identifiers.get('goodreads'),
                 'isbn': identifiers.get('isbn'),
+                'authors': list(db.field_for('authors', book_id) or ()),
             })
         job = ThreadedJob(
             'goodreads_rating',
@@ -131,7 +132,9 @@ class GoodreadsRatingAction(InterfaceAction):
     def show_summary(self, result):
         parts = ['Updated %d book(s).' % len(result['ratings'])]
         if result['skipped']:
-            parts.append('Skipped %d (no Goodreads ID or ISBN).' % len(result['skipped']))
+            parts.append('Skipped %d (no title).' % len(result['skipped']))
+        if result['unmatched']:
+            parts.append('No confident Goodreads match for %d.' % len(result['unmatched']))
         if result['failed']:
             parts.append('Failed %d.' % len(result['failed']))
         if result['not_attempted']:
@@ -142,6 +145,7 @@ class GoodreadsRatingAction(InterfaceAction):
 
         details = []
         details.extend('Skipped: %s' % title for _id, title in result['skipped'])
+        details.extend('No match: %s' % title for _id, title in result['unmatched'])
         details.extend('Failed: %s - %s' % (title, reason)
                        for _id, title, reason in result['failed'])
         details.extend('Not attempted: %s' % title for _id, title in result['not_attempted'])

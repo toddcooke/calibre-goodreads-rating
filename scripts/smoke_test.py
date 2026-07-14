@@ -11,9 +11,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 from worker import default_fetcher, fetch_ratings  # noqa: E402
 
 books = [
-    {'book_id': 1, 'title': 'Catcher via goodreads id', 'goodreads_id': '5107', 'isbn': None},
-    {'book_id': 2, 'title': 'Catcher via ISBN', 'goodreads_id': None, 'isbn': '9780316769488'},
-    {'book_id': 3, 'title': 'No identifiers', 'goodreads_id': None, 'isbn': None},
+    {'book_id': 1, 'title': 'The Catcher in the Rye (by Goodreads id)', 'goodreads_id': '5107', 'isbn': None},
+    {'book_id': 2, 'title': 'The Catcher in the Rye (by ISBN)', 'goodreads_id': None, 'isbn': '9780316769488'},
+    {'book_id': 3, 'title': 'Across the Sand', 'goodreads_id': None, 'isbn': None, 'authors': ['Hugh Howey']},
+    {'book_id': 4, 'title': 'zqxjv qqq nonexistent xyzzy', 'goodreads_id': None, 'isbn': None, 'authors': ['Nobody Realperson']},
 ]
 
 result = fetch_ratings(books, default_fetcher())
@@ -22,6 +23,8 @@ print(result)
 assert 1 in result['ratings'] and 0 < result['ratings'][1] <= 5, 'book 1: no plausible rating'
 assert 2 in result['ratings'] and 0 < result['ratings'][2] <= 5, 'book 2: no plausible rating'
 assert result['new_identifiers'].get(2), 'book 2: expected a discovered goodreads id'
-assert result['skipped'] == [(3, 'No identifiers')], 'book 3: expected skipped'
+assert 3 in result['ratings'] and 0 < result['ratings'][3] <= 5, 'book 3: search fallback found no rating'
+assert result['new_identifiers'].get(3) == '60012508', 'book 3: expected searched goodreads id 60012508'
+assert result['unmatched'] == [(4, 'zqxjv qqq nonexistent xyzzy')], 'book 4: expected unmatched'
 assert result['failed'] == [], 'expected no failures'
 print('SMOKE TEST PASSED')

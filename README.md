@@ -18,10 +18,13 @@ Then restart calibre. A "Goodreads Rating" star button appears in the toolbar
 3. The fetch runs as a background job (bottom-right spinner). When it
    finishes you get a summary: updated / skipped / failed.
 
-Books are matched by their `goodreads` identifier, falling back to ISBN
-(a successful ISBN match saves the goodreads id back to the book). Books with
-neither are skipped. Requests are throttled to ~1/second, so large selections
-take a while; the job is cancellable (cancelling discards that run's results).
+Books are matched by their `goodreads` identifier, falling back to ISBN,
+falling back to a Goodreads title/author search (a match is accepted only
+when the title and an author surname line up — otherwise the book is
+reported as "no confident match", never guessed). Successful ISBN and
+search matches save the goodreads id back to the book. Requests are
+throttled to ~1/second, so large selections take a while; the job is
+cancellable (cancelling discards that run's results).
 
 ## Development
 
