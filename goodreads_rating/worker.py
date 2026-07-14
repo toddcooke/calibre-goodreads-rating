@@ -66,11 +66,12 @@ def fetch_ratings(books, fetch, delay=REQUEST_DELAY, sleep=time.sleep,
                 if log is not None:
                     log.error('%s: search: %s' % (title, s_err))
             else:
+                consecutive_failures = 0
                 searched_id = pick_search_match(s_json, title, b.get('authors') or [])
                 if searched_id is None:
                     result['unmatched'].append((book_id, title))
                     if log is not None:
-                        log('%s: no confident Goodreads match' % title)
+                        log.info('%s: no confident Goodreads match' % title)
                 else:
                     sleep(delay)
                     url = build_url(searched_id, None)

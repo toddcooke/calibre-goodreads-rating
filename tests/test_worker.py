@@ -235,6 +235,22 @@ class TestSearchFallback(WorkerTestBase):
         self.assertIsNone(result['stopped_reason'])
         self.assertEqual(len(result['unmatched']), 7)
 
+    def test_answered_search_resets_failure_counter(self):
+        # 4 search failures, then an answered-but-unmatched search, then 4 more
+        # failures: never 5 consecutive, so no rate-limit stop.
+        books = ([book(i, 'Book %d' % i, authors=['A Author']) for i in range(1, 5)] +
+                 [book(5, 'Book 5', authors=['A Author'])] +
+                 [book(i, 'Book %d' % i, authors=['A Author']) for i in range(6, 10)])
+        responses = {}
+        for i in list(range(1, 5)) + list(range(6, 10)):
+            responses[SEARCH + ('Book+%d+A+Author' % i)] = [OSError('x'), OSError('x')]
+        responses[SEARCH + 'Book+5+A+Author'] = (SEARCH + 'Book+5+A+Author', '[]')
+        result, fetch, sleeps = self.run_fetch(books, responses)
+        self.assertIsNone(result['stopped_reason'])
+        self.assertEqual(len(result['failed']), 8)
+        self.assertEqual(result['unmatched'], [(5, 'Book 5')])
+        self.assertEqual(result['not_attempted'], [])
+
 
 class TestJobGlue(unittest.TestCase):
 

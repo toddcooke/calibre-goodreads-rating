@@ -86,7 +86,7 @@ class GoodreadsRatingAction(InterfaceAction):
             identifiers = db.field_for('identifiers', book_id) or {}
             books.append({
                 'book_id': book_id,
-                'title': db.field_for('title', book_id) or 'Unknown',
+                'title': db.field_for('title', book_id) or '',
                 'goodreads_id': identifiers.get('goodreads'),
                 'isbn': identifiers.get('isbn'),
                 'authors': list(db.field_for('authors', book_id) or ()),
