@@ -16,7 +16,7 @@ on demand via a toolbar button.
 |---|---|
 | Which rating | Goodreads community average (public book page value) |
 | Update flow | On-demand toolbar button; no scheduling |
-| Book matching | Goodreads identifier first, ISBN fallback; otherwise skip and report |
+| Book matching | Goodreads identifier first, ISBN fallback; then (v1.1) title/author search with a confidence gate; unmatched books reported |
 | Column format | Float custom column `#goodreads_rating`, displayed to 2 decimals |
 | Data source | Scrape goodreads.com book pages (the public API no longer exists) |
 
@@ -71,7 +71,8 @@ injectable parameter for the same reason (production passes a
 2. **Worker thread, per book:**
    - Resolve URL: `https://www.goodreads.com/book/show/<id>` if a goodreads
      identifier exists, else `https://www.goodreads.com/book/isbn/<isbn>`,
-     else record as skipped.
+     else (v1.1) resolve via title/author search (below); books with no
+     title at all are recorded as skipped.
    - Fetch with Calibre's `browser()` (Mozilla user agent), 30 s timeout,
      one retry on network error.
    - Parse the average rating (see below). Record
@@ -102,6 +103,33 @@ Two independent extraction strategies, tried in order:
 
 ISBN lookups redirect to the canonical book page; extract the Goodreads ID
 from the final URL with regex `/book/show/(\d+)`.
+
+## Title/author search fallback (v1.1)
+
+Books with neither a goodreads identifier nor an ISBN are resolved via
+Goodreads' own search endpoint (verified live 2026-07-14):
+
+- Endpoint: `https://www.goodreads.com/book/auto_complete?format=json&q=<query>`
+  where the query is `<title> <first author>` (URL-encoded). Returns a JSON
+  list of hits with `bookId`, `bookTitleBare`, `title`, and `author.name`;
+  an unmatchable query returns `[]`.
+- **Confidence gate** — a hit is accepted only if BOTH:
+  - normalized title tokens match as a prefix in either direction
+    (calibre `Wool (Wool Trilogy Series)` matches hit `Wool`; `Burn` does
+    NOT match `Burning`), and
+  - when the calibre book has authors, at least one author's surname token
+    appears in the hit's author name. (Books with no authors match on
+    title alone.)
+  Only the first 5 hits are considered; `bookId` must be numeric.
+- A confident match is treated exactly like a goodreads identifier: the book
+  page is fetched for the rating (one extra request, politeness delay
+  between search and page fetch) and the discovered ID is written back to
+  the book's identifiers.
+- No confident match → the book is reported in a new **unmatched** bucket
+  ("no confident Goodreads match") — never a silent wrong guess. Unmatched
+  is a data condition, not a failure: it does not count toward the
+  rate-limit guard. A failed search *request* counts like any other fetch
+  failure.
 
 ## Error handling
 
@@ -140,7 +168,8 @@ from the final URL with regex `/book/show/(\d+)`.
 - No settings/config dialog: column lookup name (`#goodreads_rating`) and the
   1 s delay are hardcoded.
 - No ratings-count column.
-- No title/author search fallback (avoids wrong-book matches).
+- ~~No title/author search fallback~~ (added in v1.1 with a confidence
+  gate; see above).
 - No scheduled/automatic refresh.
 - No personal-rating (Goodreads account) support.
 
