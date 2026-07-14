@@ -14,10 +14,12 @@ LDJSON_PAGE = ('<html><script type="application/ld+json">'
 
 SHOW = 'https://www.goodreads.com/book/show/'
 ISBN = 'https://www.goodreads.com/book/isbn/'
+SEARCH = 'https://www.goodreads.com/book/auto_complete?format=json&q='
 
 
-def book(book_id, title, goodreads_id=None, isbn=None):
-    return {'book_id': book_id, 'title': title, 'goodreads_id': goodreads_id, 'isbn': isbn}
+def book(book_id, title, goodreads_id=None, isbn=None, authors=None):
+    return {'book_id': book_id, 'title': title, 'goodreads_id': goodreads_id,
+            'isbn': isbn, 'authors': authors or []}
 
 
 class FakeHTTP404(Exception):
@@ -72,13 +74,12 @@ class TestFetchRatingsCore(WorkerTestBase):
         self.assertEqual(result['ratings'], {1: 3.8})
         self.assertEqual(result['new_identifiers'], {1: '7178'})
 
-    def test_book_without_identifiers_is_skipped(self):
-        books = [book(1, 'Mystery')]
+    def test_book_without_title_is_skipped(self):
+        books = [book(1, '')]
         result, fetch, sleeps = self.run_fetch(books, {})
-        self.assertEqual(result['skipped'], [(1, 'Mystery')])
-        self.assertEqual(result['ratings'], {})
+        self.assertEqual(result['skipped'], [(1, '')])
         self.assertEqual(fetch.calls, [])
-        self.assertEqual(sleeps, [])  # no request made -> no delay
+        self.assertEqual(sleeps, [])
 
     def test_delay_between_requests(self):
         books = [book(1, 'A', goodreads_id='1'), book(2, 'B', goodreads_id='2')]
@@ -173,6 +174,66 @@ class TestFetchRatingsFailures(WorkerTestBase):
         self.assertEqual(result['ratings'], {1: 4.0})
         self.assertEqual(result['stopped_reason'], 'aborted')
         self.assertEqual(result['not_attempted'], [(2, 'B')])
+
+
+class TestSearchFallback(WorkerTestBase):
+
+    SEARCH_HIT = ('[{"bookId":"60012508","bookTitleBare":"Across the Sand",'
+                  '"author":{"name":"Hugh Howey"}}]')
+
+    def test_search_fallback_success_writes_id_back(self):
+        books = [book(1, 'Across the Sand', authors=['Hugh Howey'])]
+        s_url = SEARCH + 'Across+the+Sand+Hugh+Howey'
+        result, fetch, sleeps = self.run_fetch(books, {
+            s_url: (s_url, self.SEARCH_HIT),
+            SHOW + '60012508': (SHOW + '60012508', LDJSON_PAGE % '4.05'),
+        })
+        self.assertEqual(result['ratings'], {1: 4.05})
+        self.assertEqual(result['new_identifiers'], {1: '60012508'})
+        self.assertEqual(result['unmatched'], [])
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(fetch.calls, [s_url, SHOW + '60012508'])
+        self.assertEqual(sleeps, [worker.REQUEST_DELAY])  # between search and page
+
+    def test_search_no_confident_match_reported_unmatched(self):
+        books = [book(1, 'Some Obscure Book', authors=['Nobody Real'])]
+        s_url = SEARCH + 'Some+Obscure+Book+Nobody+Real'
+        result, fetch, sleeps = self.run_fetch(books, {s_url: (s_url, '[]')})
+        self.assertEqual(result['unmatched'], [(1, 'Some Obscure Book')])
+        self.assertEqual(result['ratings'], {})
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(fetch.calls, [s_url])
+
+    def test_search_request_failure_is_a_failure(self):
+        books = [book(1, 'Some Book', authors=['A Author'])]
+        s_url = SEARCH + 'Some+Book+A+Author'
+        result, fetch, sleeps = self.run_fetch(
+            books, {s_url: [OSError('down'), OSError('still down')]})
+        self.assertEqual(len(result['failed']), 1)
+        _, _, reason = result['failed'][0]
+        self.assertTrue(reason.startswith('search: '), reason)
+        self.assertEqual(result['unmatched'], [])
+
+    def test_search_failures_count_toward_rate_limit(self):
+        books = [book(i, 'Book %d' % i, authors=['A Author']) for i in range(1, 7)]
+        responses = {}
+        for i in range(1, 7):
+            s_url = SEARCH + ('Book+%d+A+Author' % i)
+            responses[s_url] = [OSError('x'), OSError('x')]
+        result, fetch, sleeps = self.run_fetch(books, responses)
+        self.assertEqual(result['stopped_reason'], 'rate_limited')
+        self.assertEqual(len(result['failed']), worker.MAX_CONSECUTIVE_FAILURES)
+        self.assertEqual(result['not_attempted'], [(6, 'Book 6')])
+
+    def test_unmatched_does_not_count_toward_rate_limit(self):
+        books = [book(i, 'Book %d' % i, authors=['A Author']) for i in range(1, 8)]
+        responses = {}
+        for i in range(1, 8):
+            s_url = SEARCH + ('Book+%d+A+Author' % i)
+            responses[s_url] = (s_url, '[]')
+        result, fetch, sleeps = self.run_fetch(books, responses)
+        self.assertIsNone(result['stopped_reason'])
+        self.assertEqual(len(result['unmatched']), 7)
 
 
 class TestJobGlue(unittest.TestCase):
