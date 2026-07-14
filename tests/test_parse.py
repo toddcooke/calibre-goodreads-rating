@@ -99,5 +99,66 @@ class TestExtractBookId(unittest.TestCase):
         self.assertIsNone(parse.extract_book_id(None))
 
 
+class TestBuildSearchUrl(unittest.TestCase):
+
+    def test_title_and_first_author(self):
+        self.assertEqual(
+            parse.build_search_url('Across the Sand', ['Hugh Howey', 'Other Guy']),
+            'https://www.goodreads.com/book/auto_complete?format=json&q=Across+the+Sand+Hugh+Howey')
+
+    def test_title_only_when_no_authors(self):
+        self.assertEqual(
+            parse.build_search_url('Anathem', []),
+            'https://www.goodreads.com/book/auto_complete?format=json&q=Anathem')
+
+
+class TestPickSearchMatch(unittest.TestCase):
+
+    def hit(self, book_id='123', bare='Wool', author='Hugh Howey'):
+        import json as _json
+        return _json.dumps([{'bookId': book_id, 'bookTitleBare': bare,
+                             'author': {'name': author}}])
+
+    def test_real_fixture_matches(self):
+        self.assertEqual(
+            parse.pick_search_match(fixture('search_across_the_sand.json'),
+                                    'Across the Sand', ['Hugh Howey']),
+            '60012508')
+
+    def test_series_suffix_in_calibre_title_matches(self):
+        self.assertEqual(
+            parse.pick_search_match(self.hit(), 'Wool (Wool Trilogy Series)', ['Hugh Howey']),
+            '123')
+
+    def test_wrong_author_rejected(self):
+        self.assertIsNone(
+            parse.pick_search_match(self.hit(author='Someone Else'), 'Wool', ['Hugh Howey']))
+
+    def test_title_extension_rejected(self):
+        self.assertIsNone(
+            parse.pick_search_match(self.hit(bare='Burning'), 'Burn', ['Hugh Howey']))
+
+    def test_empty_results(self):
+        self.assertIsNone(parse.pick_search_match('[]', 'Wool', ['Hugh Howey']))
+
+    def test_malformed_json(self):
+        self.assertIsNone(parse.pick_search_match('not json', 'Wool', ['Hugh Howey']))
+
+    def test_skips_bad_hit_then_matches_next(self):
+        import json as _json
+        hits = _json.dumps([
+            {'bookId': '1', 'bookTitleBare': 'Wool', 'author': {'name': 'Wrong Person'}},
+            {'bookId': '2', 'bookTitleBare': 'Wool', 'author': {'name': 'Hugh Howey'}},
+        ])
+        self.assertEqual(parse.pick_search_match(hits, 'Wool', ['Hugh Howey']), '2')
+
+    def test_no_calibre_authors_matches_on_title_alone(self):
+        self.assertEqual(parse.pick_search_match(self.hit(), 'Wool', []), '123')
+
+    def test_non_numeric_book_id_rejected(self):
+        self.assertIsNone(
+            parse.pick_search_match(self.hit(book_id='abc'), 'Wool', ['Hugh Howey']))
+
+
 if __name__ == '__main__':
     unittest.main()

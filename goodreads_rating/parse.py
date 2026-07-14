@@ -2,6 +2,7 @@
 
 import json
 import re
+from urllib.parse import quote_plus
 
 SHOW_URL = 'https://www.goodreads.com/book/show/{}'
 ISBN_URL = 'https://www.goodreads.com/book/isbn/{}'
@@ -62,3 +63,52 @@ def extract_book_id(url):
         return None
     m = BOOK_ID_RE.search(url)
     return m.group(1) if m else None
+
+
+SEARCH_URL = 'https://www.goodreads.com/book/auto_complete?format=json&q={}'
+
+
+def build_search_url(title, authors):
+    """Goodreads auto_complete search URL for a title + first author."""
+    query = '%s %s' % (title, authors[0]) if authors else title
+    return SEARCH_URL.format(quote_plus(query))
+
+
+def _tokens(s):
+    """Lowercased word tokens of a string ('' and None -> [])."""
+    if not s:
+        return []
+    return re.sub(r'[^\w]+', ' ', s.casefold()).split()
+
+
+def pick_search_match(json_text, title, authors):
+    """Goodreads book id from an auto_complete response, or None.
+
+    Accepts a hit only if title tokens match as a prefix in either direction
+    AND (when the book has authors) an author surname token appears in the
+    hit's author name. Considers the first 5 hits; bookId must be numeric.
+    """
+    try:
+        hits = json.loads(json_text)
+    except ValueError:
+        return None
+    if not isinstance(hits, list):
+        return None
+    want = _tokens(title)
+    if not want:
+        return None
+    surnames = [_tokens(a)[-1] for a in authors if _tokens(a)]
+    for hit in hits[:5]:
+        if not isinstance(hit, dict):
+            continue
+        got = _tokens(hit.get('bookTitleBare') or hit.get('title') or '')
+        if not got or (got[:len(want)] != want and want[:len(got)] != got):
+            continue
+        author = hit.get('author')
+        author_tokens = _tokens(author.get('name', '') if isinstance(author, dict) else '')
+        if surnames and not any(s in author_tokens for s in surnames):
+            continue
+        book_id = str(hit.get('bookId') or '')
+        if book_id.isdigit():
+            return book_id
+    return None
